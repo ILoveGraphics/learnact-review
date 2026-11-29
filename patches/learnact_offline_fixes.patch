@@ -1,0 +1,264 @@
+diff --git a/gen_messages.py b/gen_messages.py
+index 619c6f6..f9972c0 100644
+--- a/gen_messages.py
++++ b/gen_messages.py
+@@ -136,11 +136,16 @@ def build_step_prompt(
+     return prompt
+ 
+ 
++K_OVERRIDE = None  # [learnact-fix] 设为 0 即生成 0-shot 基线 prompt
++
++
+ def process_single_task(
+     task_entry: dict, data_path: Path, screenshot_dir: Path
+ ) -> dict:
+     """Process a single task entry, generate data for each step, and classify by train/test"""
+     try:
++        if K_OVERRIDE is not None:
++            task_entry = {**task_entry, "k_shot": K_OVERRIDE}
+         # Load complete step data for query
+         query_episode = load_episode_steps(task_entry["query"]["episode_id"], data_path)
+         if not query_episode or not query_episode.get("steps"):
+@@ -317,7 +322,12 @@ def main():
+         "--workers", type=int, default=8, help="Number of worker threads (default: 8)"
+     )
+ 
++    parser.add_argument("--k_override", type=int, default=None,
++                        help="Force k for every task (0 = zero-shot baseline); duplicate queries are dropped")
++
+     args = parser.parse_args()
++    global K_OVERRIDE
++    K_OVERRIDE = args.k_override
+ 
+     # Initialize paths
+     data_path = Path(args.data_path)
+@@ -346,6 +356,14 @@ def main():
+                 tasks = json.load(f)
+ 
+             print(f"Loaded {len(tasks)} tasks")
++            if K_OVERRIDE is not None:
++                seen, uniq = set(), []
++                for t in tasks:
++                    key = (t["split"], t["query"]["episode_id"])
++                    if key not in seen:
++                        seen.add(key); uniq.append(t)
++                tasks = uniq
++                print(f"k_override={K_OVERRIDE}: {len(tasks)} unique query tasks")
+ 
+             # Multi-threaded processing
+             train_processed = 0
+diff --git a/offline_infer.py b/offline_infer.py
+index 92fe21c..e1437eb 100644
+--- a/offline_infer.py
++++ b/offline_infer.py
+@@ -25,6 +25,7 @@ from utils.offline_infer_utils import (
+     get_image_dimensions,
+     calculate_f1_score,
+ )
++from utils.coord_adapter import adapt_prompt, adapt_prediction, mode as coord_mode
+ 
+ # Thread lock for safe writing
+ file_lock = threading.Lock()
+@@ -35,6 +36,14 @@ image_cache = {}
+ # Initialize LLM instance
+ llm_instance = LLMClient()
+ 
++# [learnact-fix] 原代码把模型名写死为 gpt-4o-mini，--model 不生效
++MODEL_NAME = "gpt-4o-mini"
++
++
++def item_key(item):
++    # [learnact-fix] 同一 query 在 1/2/3-shot 下 episode_id+step_id 相同，进度键需带 k
++    return f"{item['episode_id']}_{item['step_id']}_k{item.get('metadata', {}).get('k_shot', 'NA')}"
++
+ 
+ def read_jsonl(path):
+     """Read JSONL file and preserve complete metadata"""
+@@ -66,12 +75,13 @@ def process_item(item, output_file):
+         image_path = Path(image_path)
+         if not image_path.exists():
+             print(f"Warning: Image does not exist: {image_path}")
+-            return False, False
++            return None  # [learnact-fix] 不计入进度，修好数据后重跑会重试
+ 
++        img_w, img_h = get_image_dimensions(str(image_path))
+         response = llm_instance.get_response_vlm(
+-            prompt=item["query"],
++            prompt=adapt_prompt(item["query"], img_w, img_h),
+             image_path=str(image_path),
+-            model="gpt-4o-mini",  # You may need to adjust this based on your configuration
++            model=MODEL_NAME,
+             max_retries=3,
+             retry_delay=2,
+         )
+@@ -80,10 +90,11 @@ def process_item(item, output_file):
+             print(
+                 f"Warning: Model returned empty response, episode_id={item['episode_id']}, step_id={item['step_id']}"
+             )
+-            return False, False
++            return None  # [learnact-fix] API 失败不计入进度，重跑会重试
+ 
+         # Clean and validate
+-        cleaned_pred = clean_response(response)
++        raw_pred = clean_response(response)
++        cleaned_pred = adapt_prediction(raw_pred, img_w, img_h)  # [learnact-fix] 坐标换回原图像素
+         gt_action = item["response"]
+ 
+         # Parse actions
+@@ -128,12 +139,14 @@ def process_item(item, output_file):
+             "metadata": {
+                 **metadata,
+                 "processed_time": time.strftime("%Y-%m-%d %H:%M:%S"),
+-                "model": "gpt-4o-mini",  # Updated model name
++                "model": MODEL_NAME,
+                 "image_width": get_image_dimensions(str(image_path))[0]
+                 if image_path.exists()
+                 else None,
+             },
+             "prediction": cleaned_pred,
++            "raw_response": response,
++            "coord_mode": coord_mode(),
+             "ground_truth": gt_action,
+             "action_type_correct": type_match,
+             "action_fully_correct": full_match,
+@@ -148,7 +161,7 @@ def process_item(item, output_file):
+ 
+     except Exception as e:
+         print(f"Processing error: {str(e)}")
+-        return False, False
++        return None
+ 
+ 
+ def analyze_results(output_path):
+@@ -182,6 +195,20 @@ def analyze_results(output_path):
+     print(f"Total samples: {total_samples}")
+     print(f"Type Accuracy: {type_acc:.4f} ({type_correct}/{total_samples})")
+     print(f"Full Accuracy: {full_acc:.4f} ({full_correct}/{total_samples})")
++    # [learnact-fix] 按 k-shot 与 app 分别统计（论文表格按 k 分列、按 app 平均）
++    from collections import defaultdict
++    by_k = defaultdict(list)
++    for r in results:
++        by_k[r.get("metadata", {}).get("k_shot")].append(r)
++    for k in sorted(by_k, key=str):
++        rs = by_k[k]
++        by_app = defaultdict(list)
++        for r in rs:
++            by_app[r.get("metadata", {}).get("app", "unknown")].append(r.get("action_fully_correct", False))
++        app_avg = sum(sum(v) / len(v) for v in by_app.values()) / len(by_app)
++        t = sum(r.get("action_type_correct", False) for r in rs) / len(rs)
++        m = sum(r.get("action_fully_correct", False) for r in rs) / len(rs)
++        print(f"k={k}: n={len(rs)} | Type {t:.4f} | Full(step-avg) {m:.4f} | Full(app-avg) {app_avg:.4f} | apps={len(by_app)}")
+     print("=" * 60)
+ 
+ 
+@@ -208,8 +235,14 @@ def main():
+     parser.add_argument(
+         "--workers", type=int, default=8, help="Number of worker threads (default: 8)"
+     )
++    # [learnact-fix] 只评某个 k；限制条数用于冒烟测试
++    parser.add_argument("--k_shot", type=int, default=None, help="Only evaluate items with this k_shot")
++    parser.add_argument("--limit", type=int, default=None, help="Only evaluate the first N items (after k filter)")
+ 
+     args = parser.parse_args()
++    global MODEL_NAME
++    MODEL_NAME = args.model
++    print(f"Model: {MODEL_NAME} | Base URL: {llm_instance.base_url} | Coord mode: {coord_mode()}")
+ 
+     input_path = Path(args.input_file)
+ 
+@@ -236,6 +269,10 @@ def main():
+ 
+     # Process data
+     data = read_jsonl(input_path)
++    if args.k_shot is not None:
++        data = [d for d in data if d["metadata"].get("k_shot") == args.k_shot]
++    if args.limit is not None:
++        data = data[: args.limit]
+     total = len(data)
+ 
+     print(f"Loaded {total} items, starting processing...")
+@@ -243,7 +280,7 @@ def main():
+     # Check how many items have already been processed
+     need_process = []
+     for item in data:
+-        item_id = f"{item['episode_id']}_{item['step_id']}"
++        item_id = item_key(item)
+         if item_id not in processed:
+             need_process.append(item)
+ 
+@@ -258,6 +295,7 @@ def main():
+     print(f"Found {len(need_process)} unprocessed items, starting processing...")
+ 
+     # Statistics variables
++    failed = 0
+     total_processed = 0
+     type_correct = 0
+     fully_correct = 0
+@@ -270,7 +308,7 @@ def main():
+     with ThreadPoolExecutor(max_workers=args.workers) as executor:
+         futures = {}
+         for idx, item in enumerate(need_process):
+-            item_id = f"{item['episode_id']}_{item['step_id']}"
++            item_id = item_key(item)
+             future = executor.submit(process_item, item, output_path)
+             futures[future] = (idx, item_id)
+ 
+@@ -278,7 +316,12 @@ def main():
+             for future in as_completed(futures):
+                 try:
+                     idx, item_id = futures[future]
+-                    full_match, type_match = future.result()
++                    res = future.result()
++                    if res is None:  # [learnact-fix] 失败样本不写进度
++                        failed += 1
++                        pbar.update(1)
++                        continue
++                    full_match, type_match = res
+ 
+                     # Update statistics
+                     total_processed += 1
+@@ -315,6 +358,8 @@ def main():
+                     print(f"Processing failed: {str(e)}")
+                     pbar.update(1)
+ 
++    if failed:
++        print(f"\n!! {failed} items failed (API error / missing image). Re-run the same command to retry them.")
+     # Print final results
+     if total_processed > 0:
+         final_type_acc = type_correct / total_processed
+diff --git a/utils/llm.py b/utils/llm.py
+index 02457de..4726796 100644
+--- a/utils/llm.py
++++ b/utils/llm.py
+@@ -8,7 +8,9 @@ import time
+ class LLMClient:
+     def __init__(self):
+         self.api_key = os.environ.get('OPENAI_API_KEY')
+-        self.base_url = os.environ.get('OPENAI_BASE_URL')
++        # [learnact-fix] 兼容 README 中的 API_BASE_URL；未设置时默认 OpenAI 官方地址
++        self.base_url = (os.environ.get('OPENAI_BASE_URL') or os.environ.get('API_BASE_URL')
++                         or 'https://api.openai.com/v1').rstrip('/')
+         if not self.api_key:
+             raise ValueError("OPENAI_API_KEY environment variable is not set")
+         if not self.base_url:
+@@ -46,13 +48,18 @@ class LLMClient:
+                         }
+                     ]
+                 }
+-            ]
++            ],
++            # [learnact-fix] 论文所有模型 temperature=0；原代码未设置（默认通常为 1）
++            "temperature": float(os.environ.get("LEARNACT_TEMPERATURE", "0")),
+         }
++        # [learnact-fix] 可选：思考型模型（如 Gemini 2.5 Flash）设 none/low 控制思考开销
++        if os.environ.get("LEARNACT_REASONING_EFFORT"):
++            payload["reasoning_effort"] = os.environ["LEARNACT_REASONING_EFFORT"]
+ 
+         retries = 0
+         while retries <= max_retries:
+             try:
+-                response = requests.post(url=f"{self.base_url}/chat/completions", headers=headers, json=payload)
++                response = requests.post(url=f"{self.base_url}/chat/completions", headers=headers, json=payload, timeout=180)
+                 
+                 if response.status_code == 200:
+                     try:

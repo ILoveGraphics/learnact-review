@@ -1,0 +1,7 @@
+# LearnGUI data: download from the official project, do not commit
+analysis/data/task_split.json
+analysis/data/low_level_instructions.json
+analysis/data/task_split_test.jsonl
+analysis/data/LearnGUI/
+__pycache__/
+*.pyc
