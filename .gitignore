@@ -3,5 +3,7 @@ analysis/data/task_split.json
 analysis/data/low_level_instructions.json
 analysis/data/task_split_test.jsonl
 analysis/data/LearnGUI/
+# official LearnAct code, needed only by strict_rescore.py; do not commit
+analysis/orig_code/
 __pycache__/
 *.pyc

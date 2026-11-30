@@ -19,6 +19,6 @@ Together they make the following changes (report Table 3):
 | Resume key ignores k, so runs with different k overwrite each other's progress | Include k in the key |
 | Failed API calls are recorded as completed and never retried | Leave them unrecorded; retry on rerun |
 | Temperature unset (server default, often 1) | 0 |
-| No zero-shot prompts | Same prompts without demonstrations, duplicates removed |
+| No zero-shot prompts | Same prompts without demonstrations; queries repeated across k deduplicated |
 | No request timeout | 180 s |
-| Only `CLICK[x,y]` in original pixels, without spaces or decimals, is parsed | Accept spaces and decimals; optional 0–1000 grid |
+| Only `CLICK[x,y]` in original pixels, without spaces or decimals, is parsed | Accept spaces and decimals; optional 0–1000 grid (an adaptation to Qwen3-VL's output, not a bug fix; its effect is quantified by `analysis/strict_rescore.py`) |

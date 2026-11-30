@@ -4,7 +4,7 @@ This repository contains everything behind the reproduction numbers in our revie
 LearnAct (Liu et al., Findings of ACL 2026): the fixes to the official offline evaluation
 code, the scripts that build the causal-ablation inputs, the per-step outputs of both
 models, and the analysis scripts that turn those outputs into every number and table
-in the report's Section 5 and Appendices A–E.
+in the report's Section 5 and Appendices A–F.
 
 The model outputs are included, so **all analyses can be rerun on a CPU in a few minutes
 without running any model**. Rerunning the models themselves is described further below.
@@ -17,6 +17,9 @@ analysis/
   ablation_analysis.py     -> ablation_results*.md  causal ablation (Table 2 lower rows, Appendix D)
   sanity_checks.py         -> sanity_checks.md      alignment with the paper's setup, launch-step statistics
   similarity_bins.py       -> similarity_bins.md    gain vs. query–demonstration similarity
+  review_checks.py         -> review_checks.md      quadrant launch/in-app split, ablation on a common subset,
+                                                    identical-instruction pairs, swipe directions (Appendices D, E)
+  strict_rescore.py        -> strict_rescore.md     re-scoring with the released parser (Appendix A)
   make_ablation.py         builds the edited-demonstration prompts (launch removed / up-left swapped)
   subset_by_keys.py        splits a prompt file into launch and in-app steps
   run_ablation.sh          runs one ablation condition with the patched official code (4B)
@@ -40,9 +43,14 @@ configs/                   example environment files for the two models
    python3 ablation_analysis.py --tag qwen3vl8b-q8   # 8B
    python3 sanity_checks.py
    python3 similarity_bins.py
+   python3 review_checks.py
+   python3 strict_rescore.py   # needs the official parser, see step 4
    ```
    Each script overwrites its `.md` file; the committed `.md` files are the outputs used in
    the report, and a rerun reproduces them byte for byte. Bootstrap intervals use fixed seeds.
+4. `strict_rescore.py` scores the outputs with the official, unpatched parser. Copy
+   `utils/offline_infer_utils.py` from the official repository at commit `5ad6c32` to
+   `analysis/orig_code/HEAD/utils/offline_infer_utils.py` (not redistributed here).
 
 ## Result files
 
