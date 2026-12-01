@@ -19,6 +19,7 @@ analysis/
   similarity_bins.py       -> similarity_bins.md    gain vs. query–demonstration similarity
   review_checks.py         -> review_checks.md      quadrant launch/in-app split, ablation on a common subset,
                                                     identical-instruction pairs, swipe directions (Appendices D, E)
+  fixed_query_check.py     -> fixed_query_check.md  k=3 quadrant queries followed across k = 1, 2, 3 (Appendix E)
   strict_rescore.py        -> strict_rescore.md     re-scoring with the released parser (Appendix A)
   make_ablation.py         builds the edited-demonstration prompts (launch removed / up-left swapped)
   subset_by_keys.py        splits a prompt file into launch and in-app steps
@@ -44,6 +45,7 @@ configs/                   example environment files for the two models
    python3 sanity_checks.py
    python3 similarity_bins.py
    python3 review_checks.py
+   python3 fixed_query_check.py
    python3 strict_rescore.py   # needs the official parser, see step 4
    ```
    Each script overwrites its `.md` file; the committed `.md` files are the outputs used in
